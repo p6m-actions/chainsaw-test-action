@@ -28,6 +28,25 @@ inputs:
     description: "Middle part of the diagnostics artifact name: chainsaw-<artifact-name>-<attempt>. Set it uniquely per matrix leg or per call within a job."
     required: false
     default: ${{ github.job }}
+  diagnostic-resources:
+    description: |
+      Extra resource types to dump as YAML in diagnostics, one per line. Each line is passed to
+      `kubectl get <line> -A -o yaml` and written to its own file. A line may be a comma list,
+      e.g. `certificates.cert-manager.io,issuers.cert-manager.io`. Blank lines and lines starting
+      with # are ignored. Whatever is listed is uploaded as-is, including Secrets if you list them.
+    required: false
+    default: ""
+  log-workloads:
+    description: |
+      Workloads to collect logs from, one per line as <namespace>/<kind>/<name>. Kind is
+      deployment, statefulset or daemonset. Logs come from every pod of the workload
+      (default container per pod), plus previous logs for restarted containers.
+    required: false
+    default: ""
+  log-tail:
+    description: "Max log lines per container. Empty or -1 collects all lines."
+    required: false
+    default: "1000"
 
 # Define the outputs for this action
 outputs:
@@ -130,20 +149,60 @@ runs:
       env:
         KUBECONFIG: ${{ steps.kind.outputs.kubeconfig }}
         OUTPUT_DIR: ${{ steps.kind.outputs.output-dir }}
+        DIAGNOSTIC_RESOURCES: ${{ inputs.diagnostic-resources }}
+        LOG_WORKLOADS: ${{ inputs.log-workloads }}
+        LOG_TAIL: ${{ inputs.log-tail }}
       run: |
         set +e
         if [[ ! -f "$KUBECONFIG" ]]; then
           echo "No kubeconfig at $KUBECONFIG; cluster was not created. Skipping diagnostics."
           exit 0
         fi
-        mkdir -p "$OUTPUT_DIR/cluster"
-        kubectl get nodes -o wide > "$OUTPUT_DIR/cluster/nodes.txt" 2>&1
-        kubectl get pods -A -o wide > "$OUTPUT_DIR/cluster/pods.txt" 2>&1
-        # TODO: Add input to support custom CRDs
-        # kubectl get certificates.cert-manager.io,issuers.cert-manager.io,ingresses -A -o yaml > "$OUTPUT_DIR/cluster/certs.yaml" 2>&1
-        # kubectl get policies.kyverno.io,clusterpolicies.kyverno.io -A -o yaml > "$OUTPUT_DIR/cluster/kyverno-policies.yaml" 2>&1
-        kubectl get events -A --sort-by=.lastTimestamp > "$OUTPUT_DIR/cluster/events.txt" 2>&1
-        # TODO: Add input get logs from specific resources (ideally by deployment/statefulset/daemonset all-containers or pods by label selector)
+        cluster_dir="$OUTPUT_DIR/cluster"
+        mkdir -p "$cluster_dir/resources" "$cluster_dir/logs"
+
+        kubectl get nodes -o wide > "$cluster_dir/nodes.txt" 2>&1
+        kubectl get pods -A -o wide > "$cluster_dir/pods.txt" 2>&1
+        kubectl get events -A --sort-by=.lastTimestamp > "$cluster_dir/events.txt" 2>&1
+
+        # Trim whitespace; return 1 for blank and comment lines.
+        clean_line() {
+          [[ $1 =~ ^[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || return 1
+          [[ ${BASH_REMATCH[1]} == \#* ]] && return 1
+          printf '%s' "${BASH_REMATCH[1]}"
+        }
+        safe_name() { printf '%s' "${1//[^A-Za-z0-9._-]/_}"; }
+
+        # Extra resource types.
+        while IFS= read -r raw; do
+          types=$(clean_line "$raw") || continue
+          kubectl get "$types" -A -o yaml > "$cluster_dir/resources/$(safe_name "$types").yaml" 2>&1
+        done <<< "$DIAGNOSTIC_RESOURCES"
+
+        # Always pass --tail so log-tail applies; kubectl's default varies by mode (10 lines with -l).
+        tail="${LOG_TAIL:--1}"
+
+        # Workload logs: <namespace>/<kind>/<name>.
+        while IFS= read -r raw; do
+          target=$(clean_line "$raw") || continue
+          IFS=/ read -r ns kind name extra <<< "$target"
+          if [[ -z "$ns" || -z "$kind" || -z "$name" || -n "$extra" ]]; then
+            echo "::warning::Skipping log target '$target': expected <namespace>/<kind>/<name>."
+            continue
+          fi
+          case "${kind,,}" in
+            deployment|deployments|deploy|statefulset|statefulsets|sts|daemonset|daemonsets|ds) ;;
+            *)
+              echo "::warning::Skipping log target '$target': kind must be deployment, statefulset or daemonset."
+              continue
+              ;;
+          esac
+
+          out="$cluster_dir/logs/$(safe_name "$target")"
+          kubectl logs -n "$ns" "$kind/$name" --all-pods --tail "$tail" > "$out.log" 2>&1
+          kubectl logs -n "$ns" "$kind/$name" --all-pods --previous --tail "$tail" > "$out.previous.log" 2>&1
+        done <<< "$LOG_WORKLOADS"
+
         exit 0
 
     # Defense in depth: exclude any kubeconfig that lands in the output dir.
