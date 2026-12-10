@@ -27,7 +27,7 @@ jobs:
         uses: ./
         with:
           test-dir: tests/smoke
-          artifact-name: self-test
+          suite-name: self-test
 
       # chainsaw exits 0 when it finds no tests, so a green step alone proves nothing.
       - name: Check the smoke test ran and passed
