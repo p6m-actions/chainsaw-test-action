@@ -1,0 +1,76 @@
+name: "Chainsaw Test Action"
+description: "Runs Kyverno Chainsaw tests"
+author: "Ali Samji <ali@ybor.ai>"
+
+# Define the inputs for this action
+inputs:
+  node-image:
+    description: "kind node image to use (e.g. kindest/node:v1.33.1). Defaults to kind's built-in image."
+    required: false
+    default: ""
+  kind-config:
+    description: "Path to a kind cluster config file. Defaults to a single-node cluster."
+    required: false
+    default: ""
+  wait:
+    description: "How long kind waits for the control plane to be Ready (e.g. 120s, 5m). Set to 0s or empty to skip waiting."
+    required: false
+    default: "120s"
+
+# Define the outputs for this action
+outputs: {}
+
+# Define the runs configuration
+runs:
+  using: "composite"
+  steps:
+    - name: Create kind cluster
+      id: kind
+      shell: bash
+      env:
+        KIND_CLUSTER_NAME: chainsaw-${{ github.run_id }}-${{ github.run_attempt }}
+        NODE_IMAGE: ${{ inputs.node-image }}
+        KIND_CONFIG: ${{ inputs.kind-config }}
+        KIND_WAIT: ${{ inputs.wait }}
+      run: |
+        # Publish the name first so cleanup can find it even if creation fails.
+        echo "cluster-name=$KIND_CLUSTER_NAME" >> "$GITHUB_OUTPUT"
+
+        if ! command -v kind >/dev/null 2>&1; then
+          # GitHub-hosted runners come with kind pre-installed. This test is mainly useful for self-hosted runners.
+          echo "::error::kind not found on PATH. Install kind before using this action."
+          exit 1
+        fi
+
+        args=(create cluster --name "$KIND_CLUSTER_NAME")
+        if [[ -n "$KIND_WAIT" ]]; then
+          args+=(--wait "$KIND_WAIT")
+        fi
+        if [[ -n "$NODE_IMAGE" ]]; then
+          args+=(--image "$NODE_IMAGE")
+        fi
+        if [[ -n "$KIND_CONFIG" ]]; then
+          args+=(--config "$KIND_CONFIG")
+        fi
+
+        kind "${args[@]}"
+
+    # Steps that use the cluster go here, before cleanup.
+
+    - name: Delete kind cluster
+      if: always()
+      shell: bash
+      env:
+        KIND_CLUSTER_NAME: ${{ steps.kind.outputs.cluster-name }}
+      run: |
+        # Empty name would make kind fall back to its default cluster "kind"; never delete that.
+        if [[ -z "$KIND_CLUSTER_NAME" ]]; then
+          echo "No kind cluster name recorded; skipping cleanup."
+          exit 0
+        fi
+        kind delete cluster --name "$KIND_CLUSTER_NAME" || echo "::warning::Failed to delete kind cluster $KIND_CLUSTER_NAME"
+
+# Define the branding for the action in the GitHub Marketplace
+branding:
+  icon: "check-circle"
+  color: "blue"
