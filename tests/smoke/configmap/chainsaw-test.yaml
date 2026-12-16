@@ -1,0 +1,27 @@
+# The self-test's only chainsaw test. It checks the action end to end (install,
+# kind cluster, chainsaw run, report), not chainsaw itself, so it stays trivial.
+# The workflow asserts this test appears in the report as passed, so renaming it
+# means changing .github/workflows/test.yml too.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: configmap
+spec:
+  steps:
+    - try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: smoke
+              data:
+                key: value
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: smoke
+              data:
+                key: value

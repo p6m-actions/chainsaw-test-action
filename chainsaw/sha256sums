@@ -1,0 +1,7 @@
+# sha256 of each chainsaw release tarball the action may install, one line per
+# version and platform: <version> <os>_<arch> <sha256 of chainsaw_<os>_<arch>.tar.gz>
+#
+# Copy a new hash from the release's checksums.txt on github.com/kyverno/chainsaw,
+# not from a CI log. Lines for older versions can be deleted once nothing pins them.
+v0.2.15 linux_amd64 295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c
+v0.2.15 linux_arm64 fecf5f3ea74d11da2cd5d95a4c016d5d2543cbc4844ce21adf5e727e7ffd9e44

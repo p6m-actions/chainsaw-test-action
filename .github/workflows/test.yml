@@ -1,0 +1,115 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The whole action on a GitHub-hosted runner: install, kind cluster, chainsaw run,
+  # summary, diagnostics and cleanup. A chainsaw bump that changes how releases are
+  # packaged fails here, before any consumer pins it.
+  action:
+    name: Full action on kind
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the action
+        id: action
+        uses: ./
+        with:
+          test-dir: tests/smoke
+          artifact-name: self-test
+
+      # chainsaw exits 0 when it finds no tests, so a green step alone proves nothing.
+      - name: Check the smoke test ran and passed
+        env:
+          REPORT: ${{ steps.action.outputs.output-dir }}/chainsaw-report.json
+        run: |
+          jq '.tests' "$REPORT"
+          jq -e '[.tests[]? | select(.name == "configmap" and .status == "passed")] | length == 1' "$REPORT"
+
+  # The install alone on both platforms the pins cover.
+  install:
+    name: Install (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install chainsaw
+        run: bash scripts/install-chainsaw.sh
+
+      - name: Check the installed version
+        run: |
+          want=$(sed -nE 's|^FROM ghcr\.io/kyverno/chainsaw:v([0-9.]+)[[:space:]]*$|\1|p' chainsaw/Dockerfile)
+          chainsaw version | tee "$RUNNER_TEMP/version.txt"
+          grep -qxF -e "Version: v$want" -e "Version: $want" "$RUNNER_TEMP/version.txt"
+
+  # The checks that must fail. Each runs a copy of scripts/ and chainsaw/ with one
+  # pin broken, and requires the install to stop at the check meant to catch it.
+  # Error annotations from the expected failures are rewritten before printing,
+  # so they don't show up as errors on a passing run.
+  install-refuses:
+    name: Install refuses bad pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint the install script
+        run: shellcheck scripts/install-chainsaw.sh
+
+      - name: A wrong hash fails the checksum check
+        run: |
+          copy="$RUNNER_TEMP/wrong-hash"
+          mkdir -p "$copy"
+          cp -R scripts chainsaw "$copy/"
+          awk '/^#/ || NF == 0 { print; next } { $3 = "0000000000000000000000000000000000000000000000000000000000000000"; print }' \
+            chainsaw/sha256sums > "$copy/chainsaw/sha256sums"
+
+          if bash "$copy/scripts/install-chainsaw.sh" > "$copy/out.log" 2>&1; then
+            cat "$copy/out.log"
+            echo "::error::The install succeeded against a wrong hash."
+            exit 1
+          fi
+          sed 's/^::error::/expected error: /' "$copy/out.log"
+          if ! grep -q 'does not match the sha256 pinned' "$copy/out.log"; then
+            echo "::error::The install failed, but not at the checksum check."
+            exit 1
+          fi
+
+      # What a Dependabot bump looks like before someone adds the new hashes.
+      - name: A version with no pinned hash is refused
+        run: |
+          copy="$RUNNER_TEMP/unpinned"
+          mkdir -p "$copy"
+          cp -R scripts chainsaw "$copy/"
+          sed -i -E 's|^(FROM ghcr\.io/kyverno/chainsaw:).*|\1v0.2.14|' "$copy/chainsaw/Dockerfile"
+
+          if bash "$copy/scripts/install-chainsaw.sh" > "$copy/out.log" 2>&1; then
+            cat "$copy/out.log"
+            echo "::error::The install succeeded for a version with no pinned hash."
+            exit 1
+          fi
+          sed 's/^::error::/expected error: /' "$copy/out.log"
+          if ! grep -q 'has no pinned hash for v0.2.14' "$copy/out.log"; then
+            echo "::error::The install failed, but not at the missing-pin check."
+            exit 1
+          fi
