@@ -7,10 +7,10 @@
 Runs [Chainsaw](https://kyverno.github.io/chainsaw/) tests against a kind cluster. The action:
 
 1. Installs chainsaw (see [Installing chainsaw](#installing-chainsaw)).
-2. Creates a kind cluster named `chainsaw-<run id>-<run attempt>`, with its kubeconfig kept outside the uploaded artifact.
+2. Creates a kind cluster named `chainsaw-<suite-name>-<run id>-<run attempt>`, with its kubeconfig kept outside the uploaded artifact.
 3. Runs every chainsaw test under `test-dir` and writes a JSON report.
 4. Adds a per-test summary to the job summary.
-5. Collects cluster diagnostics, uploads them with the report as `chainsaw-<artifact-name>-<attempt>`, and deletes the cluster.
+5. Collects cluster diagnostics, uploads them with the report as `chainsaw-<suite-name>-<attempt>`, and deletes the cluster.
 
 The action starts chainsaw as soon as the cluster is ready, with no step in between. A test that needs an operator installed does that in its own first step, for example a `script` step that loads the image with `kind load` and runs `helm upgrade --install`.
 
@@ -23,7 +23,7 @@ It needs Linux X64 or ARM64 runners with `kind`, `kubectl` and `jq` on PATH. Git
   with:
     test-dir: tests/kind
     chainsaw-config: tests/kind/.chainsaw.yaml
-    artifact-name: my-operator
+    suite-name: my-operator
     log-workloads: |
       my-operator/deployment/my-operator
 ```
@@ -37,7 +37,7 @@ It needs Linux X64 or ARM64 runners with `kind`, `kubectl` and `jq` on PATH. Git
 | `wait` | `120s` | How long kind waits for the control plane. `0s` or empty skips the wait. |
 | `test-dir` | `.` | Directory chainsaw discovers tests under. |
 | `chainsaw-config` | chainsaw's defaults | Path to a chainsaw configuration file. |
-| `artifact-name` | the job id | Middle part of the artifact name. Set it uniquely per matrix leg. |
+| `suite-name` | the job id | Names this test suite. Used in the diagnostics artifact name (chainsaw-<suite-name>-<attempt>) and the kind cluster name (chainsaw-<suite-name>-<run_id>-<attempt>, lowercased, with characters outside a-z 0-9 . - replaced by -). Set it uniquely per matrix leg or per call within a job. |
 | `diagnostic-resources` | none | Extra resource types to dump as YAML, one per line. Uploaded as-is, Secrets included if listed. |
 | `log-workloads` | none | Workloads to collect logs from, one per line as `<namespace>/<kind>/<name>`. |
 | `log-tail` | `1000` | Max log lines per container. Empty or `-1` collects everything. |

@@ -24,8 +24,11 @@ inputs:
     description: "Path to a chainsaw configuration file. Empty uses chainsaw's defaults."
     required: false
     default: ""
-  artifact-name:
-    description: "Middle part of the diagnostics artifact name: chainsaw-<artifact-name>-<attempt>. Set it uniquely per matrix leg or per call within a job."
+  suite-name:
+    description: |
+      Names this test suite. Used in the diagnostics artifact name (chainsaw-<suite-name>-<attempt>)
+      and the kind cluster name (chainsaw-<suite-name>-<run_id>-<attempt>, lowercased, with
+      characters outside a-z 0-9 . - replaced by -). Set it uniquely per matrix leg or per call within a job.
     required: false
     default: ${{ github.job }}
   diagnostic-resources:
@@ -68,11 +71,16 @@ runs:
       id: kind
       shell: bash
       env:
-        KIND_CLUSTER_NAME: chainsaw-${{ github.run_id }}-${{ github.run_attempt }}
+        SUITE_NAME: ${{ inputs.suite-name }}
         NODE_IMAGE: ${{ inputs.node-image }}
         KIND_CONFIG: ${{ inputs.kind-config }}
         KIND_WAIT: ${{ inputs.wait }}
       run: |
+        # kind cluster names must match ^[a-z0-9.-]+$. run_id keeps concurrent runs on a shared
+        # Docker daemon from colliding (and from cleaning up each other's clusters).
+        KIND_CLUSTER_NAME=$(printf 'chainsaw-%s-%s-%s' "$SUITE_NAME" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+          | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.-' '-')
+
         # Kubeconfig lives outside the output dir so it can never end up in the uploaded artifact.
         kubeconfig="$RUNNER_TEMP/$KIND_CLUSTER_NAME.kubeconfig"
         output_dir="$RUNNER_TEMP/$KIND_CLUSTER_NAME"
@@ -108,6 +116,7 @@ runs:
     - name: Run Chainsaw tests
       shell: bash
       env:
+        KIND_CLUSTER_NAME: ${{ steps.kind.outputs.cluster-name }}
         KUBECONFIG: ${{ steps.kind.outputs.kubeconfig }}
         TEST_DIR: ${{ inputs.test-dir }}
         CHAINSAW_CONFIG: ${{ inputs.chainsaw-config }}
@@ -210,7 +219,7 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always() && steps.kind.outputs.output-dir != ''
       with:
-        name: chainsaw-${{ inputs.artifact-name }}-${{ github.run_attempt }}
+        name: chainsaw-${{ inputs.suite-name }}-${{ github.run_attempt }}
         path: |
           ${{ steps.kind.outputs.output-dir }}/
           !${{ steps.kind.outputs.output-dir }}/**/*kubeconfig*
