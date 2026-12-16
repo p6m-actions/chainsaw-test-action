@@ -59,10 +59,10 @@ runs:
   using: "composite"
   steps:
     # Install before creating the cluster so a failed install doesn't waste cluster startup time.
+    # The version comes from chainsaw/Dockerfile and the hash from chainsaw/sha256sums.
     - name: Install chainsaw
-      uses: kyverno/action-install-chainsaw@1223ef75bedeb59c4e7b5455463d4316e76dff01 # v0.2.15
-      with:
-        release: v0.2.15
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/scripts/install-chainsaw.sh"
 
     - name: Create kind cluster
       id: kind

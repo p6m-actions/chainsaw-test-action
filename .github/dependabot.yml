@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Action pins in .github/workflows and in the root action.yml.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  # The chainsaw release the action installs (chainsaw/Dockerfile). A bump PR fails
+  # the Test workflow until the new version's hashes are added to chainsaw/sha256sums.
+  - package-ecosystem: docker
+    directory: /chainsaw
+    schedule:
+      interval: weekly
+      day: monday

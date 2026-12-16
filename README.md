@@ -4,12 +4,65 @@
 
 ## Description
 
-Runs Chainsaw tests against a kind cluster.
+Runs [Chainsaw](https://kyverno.github.io/chainsaw/) tests against a kind cluster. The action:
+
+1. Installs chainsaw (see [Installing chainsaw](#installing-chainsaw)).
+2. Creates a kind cluster named `chainsaw-<run id>-<run attempt>`, with its kubeconfig kept outside the uploaded artifact.
+3. Runs every chainsaw test under `test-dir` and writes a JSON report.
+4. Adds a per-test summary to the job summary.
+5. Collects cluster diagnostics, uploads them with the report as `chainsaw-<artifact-name>-<attempt>`, and deletes the cluster.
+
+The action starts chainsaw as soon as the cluster is ready, with no step in between. A test that needs an operator installed does that in its own first step, for example a `script` step that loads the image with `kind load` and runs `helm upgrade --install`.
+
+It needs Linux X64 or ARM64 runners with `kind`, `kubectl` and `jq` on PATH. GitHub-hosted Ubuntu runners have all three.
 
 ## Usage
 
+```yaml
+- uses: p6m-actions/chainsaw-test-action@<commit sha>
+  with:
+    test-dir: tests/kind
+    chainsaw-config: tests/kind/.chainsaw.yaml
+    artifact-name: my-operator
+    log-workloads: |
+      my-operator/deployment/my-operator
+```
+
 ## Inputs
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `node-image` | kind's built-in image | kind node image, e.g. `kindest/node:v1.33.1`. |
+| `kind-config` | single-node cluster | Path to a kind cluster config file. |
+| `wait` | `120s` | How long kind waits for the control plane. `0s` or empty skips the wait. |
+| `test-dir` | `.` | Directory chainsaw discovers tests under. |
+| `chainsaw-config` | chainsaw's defaults | Path to a chainsaw configuration file. |
+| `artifact-name` | the job id | Middle part of the artifact name. Set it uniquely per matrix leg. |
+| `diagnostic-resources` | none | Extra resource types to dump as YAML, one per line. Uploaded as-is, Secrets included if listed. |
+| `log-workloads` | none | Workloads to collect logs from, one per line as `<namespace>/<kind>/<name>`. |
+| `log-tail` | `1000` | Max log lines per container. Empty or `-1` collects everything. |
 
 ## Outputs
 
-## Examples
+| Output | Description |
+|--------|-------------|
+| `output-dir` | Directory holding the chainsaw JSON report (`chainsaw-report.json`) and the cluster diagnostics. |
+
+## Installing chainsaw
+
+`scripts/install-chainsaw.sh` downloads the release tarball from GitHub with retries, checks it against a sha256 pinned in this repository, and adds chainsaw to PATH. Two files control it:
+
+- `chainsaw/Dockerfile` names the version. It is never built; it exists so Dependabot proposes new chainsaw releases.
+- `chainsaw/sha256sums` holds the tarball's sha256 for each version and platform.
+
+### Updating chainsaw
+
+When Dependabot opens a PR that bumps `chainsaw/Dockerfile`, the Test workflow fails. Its error names the missing hash and prints the one the release publishes. To finish the PR:
+
+1. Open the release's `checksums.txt` on [github.com/kyverno/chainsaw/releases](https://github.com/kyverno/chainsaw/releases).
+2. Add one line per platform to `chainsaw/sha256sums`: `<version> linux_amd64 <sha256>` and `<version> linux_arm64 <sha256>`. Copy the hashes from the release, not from the CI log.
+3. Push to the PR, and confirm the Test workflow passes.
+
+## Testing
+
+The Test workflow runs on every pull request and on pushes to `main`. It runs the whole action against `tests/smoke`, installs chainsaw alone on X64 and ARM64, and checks that the install refuses a wrong hash and a version with no pinned hash.
