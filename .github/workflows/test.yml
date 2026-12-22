@@ -132,6 +132,8 @@ jobs:
             || fail "alpha: the pod log does not hold the marker."
           grep -qx 'catch-proof beta' "$OUT"/failures/beta/step-2/pod-logs/crasher-*_crasher.previous.log \
             || fail "beta: the previous pod log does not hold the marker."
+          grep -qx 'restarted' "$OUT"/failures/beta/step-2/pod-logs/crasher-*_crasher.log \
+            || fail "beta: the current pod log is not from the restarted container."
 
           # After chainsaw exits its cleanup has run, so the ConfigMaps are gone: only the
           # catch could have kept them.

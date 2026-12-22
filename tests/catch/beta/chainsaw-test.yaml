@@ -1,6 +1,9 @@
-# Fails on purpose; see alpha. Here the pod logs a marker and exits, so its container
-# restarts and the marker is only in its previous log. The Test workflow requires
-# that previous log in the artifact.
+# Fails on purpose; see alpha. Here the container logs a marker and exits on its
+# first run only; the emptyDir outlives the restart, so the second run stays up. The
+# marker is then only in the previous log, which the Test workflow requires in the
+# artifact. A container that exits on every run would not do: kubelet keeps one dead
+# container per pod container, so once the current run is dead too, the previous
+# run's log is gone.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -37,7 +40,18 @@ spec:
                     containers:
                       - name: crasher
                         image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
-                        command: ["sh", "-c", "echo catch-proof beta; exit 1"]
+                        command:
+                          - sh
+                          - -c
+                          - |
+                            if [ ! -e /state/ran ]; then touch /state/ran; echo catch-proof beta; exit 1; fi
+                            echo restarted; exec sleep 3600
+                        volumeMounts:
+                          - name: state
+                            mountPath: /state
+                    volumes:
+                      - name: state
+                        emptyDir: {}
         - assert:
             timeout: 2m
             resource:
@@ -48,6 +62,7 @@ spec:
                   app: crasher
               status:
                 (containerStatuses[0].restartCount > `0`): true
+                (containerStatuses[0].ready): true
     - name: fail-on-purpose
       try:
         - assert:
