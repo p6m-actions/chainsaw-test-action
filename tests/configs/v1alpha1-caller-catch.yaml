@@ -1,0 +1,9 @@
+# The same as v1alpha2-caller-catch.yaml in v1alpha1, where catch sits at spec.catch.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Configuration
+metadata:
+  name: caller-catch
+spec:
+  catch:
+    - script:
+        content: echo "${NAMESPACE:-no-namespace}" >> "$OUTPUT_DIR/caller-catch-ran.txt"
