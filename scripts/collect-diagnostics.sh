@@ -47,6 +47,17 @@ if [[ -z "${OUTPUT_DIR:-}" ]]; then
   exit 0
 fi
 
+# Check the tools up front. Diagnostics stay best effort: a missing tool is named
+# once, as a warning, and in a skipped.txt where its output would have gone, so an
+# empty spot in the artifact is not read as "nothing there". Only the parts that
+# need the tool are skipped.
+have() { command -v "$1" > /dev/null 2>&1; }
+for tool in kubectl jq; do
+  have "$tool" || echo "::warning::collect-diagnostics.sh: $tool is not on PATH; diagnostics that need it are skipped."
+done
+# Writes $2/skipped.txt saying $1 was missing and what that left out.
+skipped() { mkdir -p "$2" && echo "Skipped: $1 is not on PATH, so $3" > "$2/skipped.txt"; }
+
 # Always pass --tail so log-tail applies; kubectl's default varies by mode (10 lines with -l).
 tail="${LOG_TAIL:--1}"
 [[ -n "$tail" ]] || tail=-1
@@ -114,6 +125,10 @@ dump_namespace() {
 # logs only for containers that have restarted, since kubectl errors for the rest.
 namespace_pod_logs() {
   local ns="$1" dir="$2" pods pod container restarts out
+  if ! have jq; then
+    skipped jq "$dir" "the pods' logs were not collected. pods.describe.txt and namespace.yaml list the pods."
+    return
+  fi
   mkdir -p "$dir"
   if ! pods=$(kubectl get pods -n "$ns" -o json 2> "$dir/error.txt"); then
     return
@@ -171,6 +186,11 @@ collect_catch() {
     echo "collected: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   } > "$dir/info.txt"
 
+  if ! have kubectl; then
+    skipped kubectl "$dir" "nothing was collected from the cluster for this failure."
+    echo "Diagnostics for this failure skipped: kubectl is not on PATH."
+    return
+  fi
   if [[ -n "${NAMESPACE:-}" ]]; then
     dump_namespace "$NAMESPACE" "$dir/namespace.yaml"
     kubectl describe pods -n "$NAMESPACE" > "$dir/pods.describe.txt" 2>&1
@@ -192,6 +212,10 @@ annotate_failures() {
   [[ -f "$report" && -d "$OUTPUT_DIR/failures" ]] || return
   while IFS= read -r -d '' info; do
     dir=$(dirname "$info")
+    if ! have jq; then
+      echo "jq is not on PATH, so this failure was not matched to chainsaw-report.json. Look it up there by the test and step in info.txt." > "$dir/failure.txt"
+      continue
+    fi
     test=$(sed -n 's/^test: //p' "$info")
     step=$(sed -n 's/^step: //p' "$info")
     path=$(sed -n 's/^path: //p' "$info")
@@ -238,6 +262,10 @@ collect_after() {
   annotate_failures
   if [[ ! -f "${KUBECONFIG:-}" ]]; then
     echo "No kubeconfig at ${KUBECONFIG:-<unset>}; cluster was not created. Skipping diagnostics."
+    return
+  fi
+  if ! have kubectl; then
+    skipped kubectl "$dir" "nodes, pods, events, diagnostic-resources and log-workloads were not collected after the run."
     return
   fi
   mkdir -p "$dir"
