@@ -97,11 +97,36 @@ jobs:
 
             yq -e '.items[] | select(.kind == "Deployment")' "$d/namespace.yaml" > /dev/null \
               || fail "$t: namespace.yaml holds no Deployment."
+            # Beyond `kubectl get all`: the ConfigMap the test is about, and a ServiceAccount.
+            yq -e '.items[] | select(.kind == "ConfigMap" and .metadata.name == "catch-proof")' "$d/namespace.yaml" > /dev/null \
+              || fail "$t: namespace.yaml holds no catch-proof ConfigMap."
+            yq -e '.items[] | select(.kind == "ServiceAccount")' "$d/namespace.yaml" > /dev/null \
+              || fail "$t: namespace.yaml holds no ServiceAccount."
+            if yq -e '.items[] | select(.kind == "Secret")' "$d/namespace.yaml" > /dev/null 2>&1; then
+              fail "$t: namespace.yaml holds a Secret."
+            fi
+
+            # failure.txt is written after the run from chainsaw-report.json.
+            grep -qxF 'step 2: fail-on-purpose (failed)' "$d/failure.txt" \
+              || fail "$t: failure.txt does not name the failed step."
+            grep -qxF 'operation 1 (assert) failed:' "$d/failure.txt" \
+              || fail "$t: failure.txt does not name the failed operation."
+            grep -qF "Invalid value: \"$t\": Expected value: \"never-true\"" "$d/failure.txt" \
+              || fail "$t: failure.txt does not hold the assert's error."
             yq -e ".items[] | select(.metadata.name == \"catch-proof\" and .metadata.namespace == \"$ns\") | .data.test == \"$t\"" \
               "$d/resources/configmaps.yaml" > /dev/null \
               || fail "$t: the configmaps dump does not hold the test's ConfigMap."
             grep -q "^$ns\$" "$OUT/caller-catch-ran.txt" || fail "$t: the caller's own catch did not run."
           done
+
+          # alpha's Secret existed for its whole failed step; namespace.yaml must still leave it out.
+          if grep -qF 'catch-proof-secret' "$OUT"/failures/alpha/step-2/namespace.yaml; then
+            fail "alpha: the Secret's name is in namespace.yaml."
+          fi
+          # Plain and base64, as a Secret's data holds it.
+          if grep -rqF -e 'not-a-real-credential' -e 'bm90LWEtcmVhbC1jcmVkZW50aWFs' "$OUT"; then
+            fail "alpha: the Secret's value is in the artifact."
+          fi
 
           grep -qx 'catch-proof alpha' "$OUT"/failures/alpha/step-2/pod-logs/logger-*_logger.log \
             || fail "alpha: the pod log does not hold the marker."

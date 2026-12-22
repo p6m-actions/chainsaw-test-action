@@ -3,8 +3,10 @@
 # Step 1 starts a pod that logs a marker and stays up, and applies a ConfigMap; step 2
 # asserts something that is never true. The workflow then requires the artifact to
 # hold, from before chainsaw's cleanup: this namespace's Deployment, the marker in the
-# pod's log, and the ConfigMap in the configmaps dump. Renaming the test, the marker
-# or the ConfigMap means changing .github/workflows/test.yml too.
+# pod's log, and the ConfigMap in both namespace.yaml and the configmaps dump; and
+# require the Secret, which exists for the whole failed step, to be left out of
+# namespace.yaml. Its value is a placeholder. Renaming the test, the marker, the
+# ConfigMap or the Secret means changing .github/workflows/test.yml too.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -21,6 +23,14 @@ spec:
                 name: catch-proof
               data:
                 test: alpha
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Secret
+              metadata:
+                name: catch-proof-secret
+              stringData:
+                placeholder: not-a-real-credential
         - apply:
             resource:
               apiVersion: apps/v1

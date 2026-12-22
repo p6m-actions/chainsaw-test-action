@@ -54,15 +54,16 @@ chainsaw's cleanup deletes everything a test applied, its namespace included, as
 
 **For each failed step, before cleanup.** The action runs chainsaw with a copy of `chainsaw-config` that has one more Configuration-level `catch`: `spec.catch` in `v1alpha1`, `spec.error.catch` in `v1alpha2`. chainsaw runs it at the end of the failed step, while the test's resources still exist. A catch already in your configuration is kept and runs first. Any other `apiVersion` fails the run, so the catch is never silently ignored. With no `chainsaw-config`, the copy is made from `.chainsaw.yaml` in the working directory if there is one, as chainsaw would load it, or from an empty configuration.
 
-**After chainsaw exits.** Nodes, pods and events cluster-wide, the `log-workloads` logs and the `diagnostic-resources` dumps. This covers what outlives the tests, such as an operator installed in a namespace of its own, and failures outside any step.
+**After chainsaw exits.** Nodes, pods and events cluster-wide, the `log-workloads` logs and the `diagnostic-resources` dumps. This covers what outlives the tests, such as an operator installed in a namespace of its own, and failures outside any step. This step also writes each failure's `failure.txt` from `chainsaw-report.json`, which chainsaw writes only once every test has finished, so the reason for a failure sits next to its evidence.
 
 The artifact is laid out like this:
 
 ```text
 chainsaw-report.json
 failures/<test>/step-<n>/         one directory per failed step; -2, -3 … if a name repeats
-  info.txt                        test, step, namespace, time of collection
-  namespace.yaml                  kubectl get all,events -n <test namespace> -o yaml
+  failure.txt                     the step's name, and each failed operation's type and error
+  info.txt                        test, step, namespace, test directory, time of collection
+  namespace.yaml                  every listable namespaced type in the test namespace except Secrets
   pods.describe.txt               kubectl describe pods -n <test namespace>
   pod-logs/<pod>_<container>.log  every container in the namespace, init containers included
   pod-logs/<pod>_<container>.previous.log   for containers that restarted
@@ -74,7 +75,7 @@ cluster/                          after chainsaw exits
   logs/<workload>.log
 ```
 
-An operator a test installs into its own namespace needs no `log-workloads` entry: its logs are in `failures/` whenever a step of that test fails. Steps are numbered from 1; chainsaw does not pass step names to a catch. The kubeconfig never enters the artifact, but everything else is uploaded as it is: a token a test puts in a pod's env as a literal, or that a pod logs, ends up in the artifact, readable by anyone who can read the repository's Actions runs.
+An operator a test installs into its own namespace needs no `log-workloads` entry: its logs are in `failures/` whenever a step of that test fails. Steps are numbered from 1; chainsaw does not pass step names to a catch. The kubeconfig never enters the artifact, and `namespace.yaml` leaves out Secrets; list `secrets` in `diagnostic-resources` if you need them. Everything else is uploaded as it is: a token a test puts in a pod's env as a literal, or that a pod logs, ends up in the artifact, readable by anyone who can read the repository's Actions runs.
 
 ## Installing chainsaw
 
@@ -96,6 +97,6 @@ When Dependabot opens a PR that bumps `chainsaw/Dockerfile`, the Test workflow f
 The Test workflow runs on every pull request and on pushes to `main`. It:
 
 - runs the whole action against `tests/smoke`, which passes and must leave no `failures/` directory;
-- runs it against `tests/catch`, two tests that fail on purpose, with a `v1alpha2` configuration that has a catch of its own, and checks that each failure kept its namespace's resources, its pods' logs (previous logs too) and the `diagnostic-resources` dump from before cleanup;
+- runs it against `tests/catch`, two tests that fail on purpose, with a `v1alpha2` configuration that has a catch of its own, and checks that each failure kept its namespace's resources (Secrets left out), its pods' logs (previous logs too), the `diagnostic-resources` dump from before cleanup, and a `failure.txt` naming the failed step and its error;
 - checks how the configuration copy is built for `v1alpha1`, `v1alpha2`, no configuration and `.chainsaw.yaml`, and that an unknown `apiVersion` is refused;
 - installs chainsaw alone on X64 and ARM64, and checks that the install refuses a wrong hash and a version with no pinned hash.

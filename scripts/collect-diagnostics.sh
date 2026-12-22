@@ -7,13 +7,17 @@
 #          adds to the configuration, at the end of a failed step and before the
 #          test's cleanup deletes what it applied. Writes to its own directory per
 #          failure, failures/<test>/step-<n>, holding the test namespace's
-#          resources and every pod's logs, plus the log-workloads logs and the
-#          diagnostic-resources dumps as they were at that moment.
+#          resources (every listable namespaced type except Secrets) and every
+#          pod's logs, plus the log-workloads logs and the diagnostic-resources
+#          dumps as they were at that moment.
 #   after  Run by the action once chainsaw has exited, whatever the outcome.
 #          Writes cluster/: nodes, pods and events cluster-wide, plus the
 #          log-workloads logs and diagnostic-resources dumps. By then chainsaw has
 #          deleted every test's resources and namespace, so this mode can only see
-#          what outlives the tests, and failures outside any step.
+#          what outlives the tests, and failures outside any step. It also writes
+#          failures/<test>/step-<n>/failure.txt from chainsaw's JSON report, which
+#          chainsaw only writes once every test has finished: the step's name and
+#          each failed operation's type and error, next to the evidence.
 #
 # Environment:
 #   OUTPUT_DIR            Required. The directory the action uploads.
@@ -88,6 +92,22 @@ workload_logs() {
   done <<< "${LOG_WORKLOADS:-}"
 }
 
+# Every namespaced type the API server can list, except Secrets, in one call so it
+# stays fast. Secrets are left out because the artifact is readable by anyone who
+# can read the repository's Actions runs; a caller who needs one can still list it
+# in diagnostic-resources. events.k8s.io events duplicate core events. kubectl's
+# errors go to their own file so the YAML stays parseable.
+dump_namespace() {
+  local ns="$1" out="$2" types
+  types=$(kubectl api-resources --namespaced=true --verbs=list -o name 2> "$out.api-resources.errors.txt" \
+    | grep -v -x -e secrets -e events.events.k8s.io | paste -sd, -)
+  [[ -s "$out.api-resources.errors.txt" ]] || rm -f "$out.api-resources.errors.txt"
+  # Discovery can fail outright; the workload types are still worth having.
+  [[ -n "$types" ]] || types=all,events
+  kubectl get "$types" -n "$ns" -o yaml > "$out" 2> "$out.errors.txt"
+  [[ -s "$out.errors.txt" ]] || rm -f "$out.errors.txt"
+}
+
 # Every container of every pod in one namespace, init containers included. Previous
 # logs only for containers that have restarted, since kubectl errors for the rest.
 namespace_pod_logs() {
@@ -143,11 +163,14 @@ collect_catch() {
     echo "step: ${CHAINSAW_STEP:-}"
     echo "scenario: $scenario"
     echo "namespace: ${NAMESPACE:-}"
+    # chainsaw runs the catch in the test's directory. The after mode matches this
+    # path against the report's basePath, so tests that share a name stay apart.
+    echo "path: $(pwd -P)"
     echo "collected: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   } > "$dir/info.txt"
 
   if [[ -n "${NAMESPACE:-}" ]]; then
-    kubectl get all,events -n "$NAMESPACE" -o yaml > "$dir/namespace.yaml" 2>&1
+    dump_namespace "$NAMESPACE" "$dir/namespace.yaml"
     kubectl describe pods -n "$NAMESPACE" > "$dir/pods.describe.txt" 2>&1
     namespace_pod_logs "$NAMESPACE" "$dir/pod-logs"
   fi
@@ -157,8 +180,57 @@ collect_catch() {
   echo "Diagnostics for this failure written to ${dir#"$OUTPUT_DIR"/}"
 }
 
+# Writes failure.txt into each failures/<test>/step-<n>/ from chainsaw-report.json.
+# The report lists a test's steps in run order, 0-based, followed by its cleanup
+# entries, so step n of the catch is steps[n-1]. A test name can repeat across
+# directories, and a test with scenarios appears once per scenario, so every report
+# entry with that name and path is written out.
+annotate_failures() {
+  local report="$OUTPUT_DIR/chainsaw-report.json" info dir test step path idx base matched
+  [[ -f "$report" && -d "$OUTPUT_DIR/failures" ]] || return
+  while IFS= read -r -d '' info; do
+    dir=$(dirname "$info")
+    test=$(sed -n 's/^test: //p' "$info")
+    step=$(sed -n 's/^step: //p' "$info")
+    path=$(sed -n 's/^path: //p' "$info")
+    if [[ ! "$step" =~ ^[0-9]+$ ]]; then
+      echo "The catch did not record a step number, so this failure cannot be matched to chainsaw-report.json." > "$dir/failure.txt"
+      continue
+    fi
+    : > "$dir/failure.txt"
+    matched=0
+    while IFS=$'\t' read -r idx base; do
+      if [[ -n "$path" && "$(cd "$base" 2>/dev/null && pwd -P)" != "$path" ]]; then
+        continue
+      fi
+      (( matched == 0 )) || printf '\n----\n\n' >> "$dir/failure.txt"
+      jq -r --argjson t "$idx" --argjson s "$((step - 1))" '
+        .tests[$t] as $test
+        | ([$test.steps // [] | to_entries[] | select(.value.status == "failed")] | first) as $first
+        | ($test.steps[$s] // null) as $step
+        | "test: \($test.name)",
+          "path: \($test.basePath)",
+          if $step == null then "step \($s + 1): not in the report"
+          else "step \($s + 1): \($step.name) (\($step.status))" end,
+          if $first != null and $first.key != $s
+          then "first failed step of this test: \($first.key + 1): \($first.value.name)" else empty end,
+          ($step.operations // [] | .[] | select(.status == "failed" or .failure != null)
+            | "", "\(.name) (\(.type)) failed:", (.failure.error // "the report gives no error"))
+      ' "$report" >> "$dir/failure.txt"
+      matched=$((matched + 1))
+    done < <(jq -r --arg name "$test" '
+      (.tests // []) | to_entries[] | select(.value.name == $name) | [.key, .value.basePath] | @tsv
+    ' "$report")
+    if (( matched == 0 )); then
+      echo "chainsaw-report.json has no test named '$test' at '$path'." > "$dir/failure.txt"
+    fi
+  done < <(find "$OUTPUT_DIR/failures" -name info.txt -print0)
+}
+
 collect_after() {
   local dir="$OUTPUT_DIR/cluster"
+  # Needs only the report, so it runs even when there is no cluster to query.
+  annotate_failures
   if [[ ! -f "${KUBECONFIG:-}" ]]; then
     echo "No kubeconfig at ${KUBECONFIG:-<unset>}; cluster was not created. Skipping diagnostics."
     return
