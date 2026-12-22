@@ -1,0 +1,6 @@
+# An apiVersion the action does not know. It must refuse it rather than guess where catch goes.
+apiVersion: chainsaw.kyverno.io/v1beta1
+kind: Configuration
+metadata:
+  name: unknown-version
+spec: {}

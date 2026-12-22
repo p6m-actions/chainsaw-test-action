@@ -21,7 +21,11 @@ inputs:
     required: false
     default: "."
   chainsaw-config:
-    description: "Path to a chainsaw configuration file. Empty uses chainsaw's defaults."
+    description: |
+      Path to a chainsaw configuration file, v1alpha1 or v1alpha2. Empty uses .chainsaw.yaml in the
+      working directory if there is one, as chainsaw does, and chainsaw's defaults otherwise. The
+      action runs chainsaw with a copy of it that adds a catch collecting diagnostics for each failed
+      step; any catch already in the file is kept and runs first. Other apiVersions are refused.
     required: false
     default: ""
   suite-name:
@@ -34,7 +38,8 @@ inputs:
   diagnostic-resources:
     description: |
       Extra resource types to dump as YAML in diagnostics, one per line. Each line is passed to
-      `kubectl get <line> -A -o yaml` and written to its own file. A line may be a comma list,
+      `kubectl get <line> -A -o yaml` and written to its own file, once for each failed step
+      (before chainsaw's cleanup) and once after chainsaw exits. A line may be a comma list,
       e.g. `certificates.cert-manager.io,issuers.cert-manager.io`. Blank lines and lines starting
       with # are ignored. Whatever is listed is uploaded as-is, including Secrets if you list them.
     required: false
@@ -43,11 +48,13 @@ inputs:
     description: |
       Workloads to collect logs from, one per line as <namespace>/<kind>/<name>. Kind is
       deployment, statefulset or daemonset. Logs come from every pod of the workload
-      (default container per pod), plus previous logs for restarted containers.
+      (default container per pod), plus previous logs for restarted containers, once for each
+      failed step and once after chainsaw exits. Pods in a failed test's own namespace need no
+      entry: their logs are collected for each failure anyway.
     required: false
     default: ""
   log-tail:
-    description: "Max log lines per container. Empty or -1 collects all lines."
+    description: "Max log lines per container, for log-workloads and for pods in a failed test's namespace. Empty or -1 collects all lines."
     required: false
     default: "1000"
 
@@ -113,6 +120,11 @@ runs:
 
         kind "${args[@]}"
 
+    # The action always passes --config: a copy of chainsaw-config (or of .chainsaw.yaml,
+    # or an empty configuration) with a catch that collects diagnostics for each failed
+    # step before chainsaw's cleanup deletes the test's resources and namespace. The
+    # catch runs inside chainsaw and reads this step's env, so the diagnostics inputs
+    # must be set here as well as in "Collect diagnostics".
     - name: Run Chainsaw tests
       shell: bash
       env:
@@ -121,12 +133,15 @@ runs:
         TEST_DIR: ${{ inputs.test-dir }}
         CHAINSAW_CONFIG: ${{ inputs.chainsaw-config }}
         OUTPUT_DIR: ${{ steps.kind.outputs.output-dir }}
+        DIAGNOSTIC_RESOURCES: ${{ inputs.diagnostic-resources }}
+        LOG_WORKLOADS: ${{ inputs.log-workloads }}
+        LOG_TAIL: ${{ inputs.log-tail }}
       run: |
-        args=(test --test-dir "$TEST_DIR"
+        config="$RUNNER_TEMP/$KIND_CLUSTER_NAME.chainsaw-config.yaml"
+        bash "$GITHUB_ACTION_PATH/scripts/prepare-chainsaw-config.sh" "$config"
+
+        args=(test --test-dir "$TEST_DIR" --config "$config"
           --report-format JSON --report-path "$OUTPUT_DIR" --report-name chainsaw-report)
-        if [[ -n "$CHAINSAW_CONFIG" ]]; then
-          args+=(--config "$CHAINSAW_CONFIG")
-        fi
 
         chainsaw "${args[@]}"
 
@@ -152,6 +167,9 @@ runs:
           ((.tests // []) | group_by(.status)[] | "- \(.[0].status): \(length)")
         ' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
 
+    # What outlives the tests: nodes, pods and events cluster-wide, the log-workloads
+    # logs and the diagnostic-resources dumps, and failures outside any step. Per-failure
+    # diagnostics were collected earlier, by the catch, under failures/.
     - name: Collect diagnostics
       shell: bash
       if: always()
@@ -161,58 +179,7 @@ runs:
         DIAGNOSTIC_RESOURCES: ${{ inputs.diagnostic-resources }}
         LOG_WORKLOADS: ${{ inputs.log-workloads }}
         LOG_TAIL: ${{ inputs.log-tail }}
-      run: |
-        set +e
-        if [[ ! -f "$KUBECONFIG" ]]; then
-          echo "No kubeconfig at $KUBECONFIG; cluster was not created. Skipping diagnostics."
-          exit 0
-        fi
-        cluster_dir="$OUTPUT_DIR/cluster"
-        mkdir -p "$cluster_dir/resources" "$cluster_dir/logs"
-
-        kubectl get nodes -o wide > "$cluster_dir/nodes.txt" 2>&1
-        kubectl get pods -A -o wide > "$cluster_dir/pods.txt" 2>&1
-        kubectl get events -A --sort-by=.lastTimestamp > "$cluster_dir/events.txt" 2>&1
-
-        # Trim whitespace; return 1 for blank and comment lines.
-        clean_line() {
-          [[ $1 =~ ^[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] || return 1
-          [[ ${BASH_REMATCH[1]} == \#* ]] && return 1
-          printf '%s' "${BASH_REMATCH[1]}"
-        }
-        safe_name() { printf '%s' "${1//[^A-Za-z0-9._-]/_}"; }
-
-        # Extra resource types.
-        while IFS= read -r raw; do
-          types=$(clean_line "$raw") || continue
-          kubectl get "$types" -A -o yaml > "$cluster_dir/resources/$(safe_name "$types").yaml" 2>&1
-        done <<< "$DIAGNOSTIC_RESOURCES"
-
-        # Always pass --tail so log-tail applies; kubectl's default varies by mode (10 lines with -l).
-        tail="${LOG_TAIL:--1}"
-
-        # Workload logs: <namespace>/<kind>/<name>.
-        while IFS= read -r raw; do
-          target=$(clean_line "$raw") || continue
-          IFS=/ read -r ns kind name extra <<< "$target"
-          if [[ -z "$ns" || -z "$kind" || -z "$name" || -n "$extra" ]]; then
-            echo "::warning::Skipping log target '$target': expected <namespace>/<kind>/<name>."
-            continue
-          fi
-          case "${kind,,}" in
-            deployment|deployments|deploy|statefulset|statefulsets|sts|daemonset|daemonsets|ds) ;;
-            *)
-              echo "::warning::Skipping log target '$target': kind must be deployment, statefulset or daemonset."
-              continue
-              ;;
-          esac
-
-          out="$cluster_dir/logs/$(safe_name "$target")"
-          kubectl logs -n "$ns" "$kind/$name" --all-pods --tail "$tail" > "$out.log" 2>&1
-          kubectl logs -n "$ns" "$kind/$name" --all-pods --previous --tail "$tail" > "$out.previous.log" 2>&1
-        done <<< "$LOG_WORKLOADS"
-
-        exit 0
+      run: bash "$GITHUB_ACTION_PATH/scripts/collect-diagnostics.sh" after
 
     # Defense in depth: exclude any kubeconfig that lands in the output dir.
     - name: Upload diagnostics

@@ -1,0 +1,12 @@
+# A caller's configuration in v1alpha2, with a catch of its own. The action must
+# keep this catch and append its diagnostics catch after it. The catch records the
+# namespace of each failure it saw, so the Test workflow can check that it ran.
+apiVersion: chainsaw.kyverno.io/v1alpha2
+kind: Configuration
+metadata:
+  name: caller-catch
+spec:
+  error:
+    catch:
+      - script:
+          content: echo "${NAMESPACE:-no-namespace}" >> "$OUTPUT_DIR/caller-catch-ran.txt"

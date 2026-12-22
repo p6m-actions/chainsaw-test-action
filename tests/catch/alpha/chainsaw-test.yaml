@@ -1,0 +1,64 @@
+# Fails on purpose. With beta, it is a directory of two tests that share one cluster,
+# so the Test workflow can check that the diagnostics catch keeps each failure apart.
+# Step 1 starts a pod that logs a marker and stays up, and applies a ConfigMap; step 2
+# asserts something that is never true. The workflow then requires the artifact to
+# hold, from before chainsaw's cleanup: this namespace's Deployment, the marker in the
+# pod's log, and the ConfigMap in the configmaps dump. Renaming the test, the marker
+# or the ConfigMap means changing .github/workflows/test.yml too.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: alpha
+spec:
+  steps:
+    - name: start-workload
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: catch-proof
+              data:
+                test: alpha
+        - apply:
+            resource:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: logger
+              spec:
+                replicas: 1
+                selector:
+                  matchLabels:
+                    app: logger
+                template:
+                  metadata:
+                    labels:
+                      app: logger
+                  spec:
+                    terminationGracePeriodSeconds: 1
+                    containers:
+                      - name: logger
+                        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
+                        command: ["sh", "-c", "echo catch-proof alpha; exec sleep 3600"]
+        - assert:
+            timeout: 2m
+            resource:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: logger
+              status:
+                readyReplicas: 1
+    - name: fail-on-purpose
+      try:
+        - assert:
+            timeout: 5s
+            resource:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: catch-proof
+              data:
+                test: never-true
