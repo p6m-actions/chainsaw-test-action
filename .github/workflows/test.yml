@@ -84,8 +84,8 @@ jobs:
           [[ -n "$OUT" && -d "$OUT" ]] || fail "The action gave no output-dir."
           (cd "$OUT" && find . -type f | sort)
 
-          jq -e '[.tests[]? | select(.status == "failed") | .name] | sort == ["alpha", "beta"]' \
-            "$OUT/chainsaw-report.json" || fail "The report does not show alpha and beta failed."
+          jq -e '[.tests[]? | select(.status == "failed") | .name] | sort == ["alpha", "beta", "gamma"]' \
+            "$OUT/chainsaw-report.json" || fail "The report does not show alpha, beta and gamma failed."
 
           for t in alpha beta; do
             mapfile -t dirs < <(find "$OUT/failures/$t" -mindepth 1 -maxdepth 1 -type d)
@@ -134,6 +134,15 @@ jobs:
             || fail "beta: the previous pod log does not hold the marker."
           grep -qx 'restarted' "$OUT"/failures/beta/step-2/pod-logs/crasher-*_crasher.log \
             || fail "beta: the current pod log is not from the restarted container."
+
+          # gamma fails in a script; the report keeps only its exit status.
+          log="$OUT/chainsaw-output.log"
+          [[ -f "$log" ]] || fail "chainsaw-output.log is missing."
+          grep -qE '^[[:space:]]*gamma-stderr-42$' "$log" || fail "gamma: the script's stderr is not in chainsaw-output.log."
+          if grep -q $'\x1b' "$log"; then fail "chainsaw-output.log holds colour codes."; fi
+          [[ -d "$OUT/failures/gamma/step-1" ]] || fail "gamma: no failures/gamma/step-1."
+          grep -qxF 'its output: see chainsaw-output.log, searching for "gamma"' "$OUT/failures/gamma/step-1/failure.txt" \
+            || fail "gamma: failure.txt does not point to chainsaw-output.log."
 
           # After chainsaw exits its cleanup has run, so the ConfigMaps are gone: only the
           # catch could have kept them.

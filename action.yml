@@ -143,7 +143,16 @@ runs:
         args=(test --test-dir "$TEST_DIR" --config "$config"
           --report-format JSON --report-path "$OUTPUT_DIR" --report-name chainsaw-report)
 
-        chainsaw "${args[@]}"
+        # chainsaw's report keeps only "exit status N" for a failed script; the script's
+        # output is only in chainsaw's own output. Keep that in the artifact too, without
+        # colour codes. The raw copy stays outside the output dir. The step runs with
+        # -e and pipefail, so take chainsaw's status explicitly and exit with it.
+        raw="$RUNNER_TEMP/$KIND_CLUSTER_NAME.chainsaw-output.raw"
+        status=0
+        chainsaw "${args[@]}" 2>&1 | tee "$raw" || status=$?
+        sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$raw" > "$OUTPUT_DIR/chainsaw-output.log" || true
+        rm -f "$raw"
+        exit "$status"
 
     # Per-test status and a count per status, from chainsaw's JSON report.
     - name: Chainsaw summary

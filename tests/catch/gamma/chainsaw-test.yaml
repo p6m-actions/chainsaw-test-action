@@ -1,0 +1,18 @@
+# Fails on purpose in a script, the way tests that assert through helper scripts
+# fail. chainsaw's report keeps only "exit status 1" for it, so the Test workflow
+# requires the script's stderr in chainsaw-output.log and a pointer to that file in
+# failure.txt. The marker is computed when the script runs, gamma-stderr-42, so that
+# chainsaw echoing the command text cannot satisfy the check. Renaming the test or
+# changing the marker means changing .github/workflows/test.yml too.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: gamma
+spec:
+  steps:
+    - name: script-fails
+      try:
+        - script:
+            content: |
+              echo "gamma-stderr-$((6 * 7))" >&2
+              exit 1

@@ -17,7 +17,9 @@
 #          what outlives the tests, and failures outside any step. It also writes
 #          failures/<test>/step-<n>/failure.txt from chainsaw's JSON report, which
 #          chainsaw only writes once every test has finished: the step's name and
-#          each failed operation's type and error, next to the evidence.
+#          each failed operation's type and error, next to the evidence. Where the
+#          error is only a script's exit status, it points to chainsaw-output.log,
+#          which the action writes from chainsaw's own output.
 #
 # Environment:
 #   OUTPUT_DIR            Required. The directory the action uploads.
@@ -215,7 +217,10 @@ annotate_failures() {
           if $first != null and $first.key != $s
           then "first failed step of this test: \($first.key + 1): \($first.value.name)" else empty end,
           ($step.operations // [] | .[] | select(.status == "failed" or .failure != null)
-            | "", "\(.name) (\(.type)) failed:", (.failure.error // "the report gives no error"))
+            | "", "\(.name) (\(.type)) failed:", (.failure.error // "the report gives no error"),
+              # The report keeps only the exit status of a failed script or command.
+              if ((.failure.error // "") | test("^exit status [0-9]+$"))
+              then "its output: see chainsaw-output.log, searching for \"\($test.name)\"" else empty end)
       ' "$report" >> "$dir/failure.txt"
       matched=$((matched + 1))
     done < <(jq -r --arg name "$test" '
