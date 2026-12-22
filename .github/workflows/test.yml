@@ -122,10 +122,7 @@ jobs:
           chainsaw version | tee "$RUNNER_TEMP/version.txt"
           grep -qxF -e "Version: v$want" -e "Version: $want" "$RUNNER_TEMP/version.txt"
 
-  # The checks that must fail. Each runs a copy of scripts/ and chainsaw/ with one
-  # pin broken, and requires the install to stop at the check meant to catch it.
-  # Error annotations from the expected failures are rewritten before printing,
-  # so they don't show up as errors on a passing run.
+  # The checks that must fail, in tests/check-install-refuses.sh.
   install-refuses:
     name: Install refuses bad pins
     runs-on: ubuntu-latest
@@ -138,40 +135,6 @@ jobs:
       - name: Lint the install script
         run: shellcheck scripts/install-chainsaw.sh
 
-      - name: A wrong hash fails the checksum check
-        run: |
-          copy="$RUNNER_TEMP/wrong-hash"
-          mkdir -p "$copy"
-          cp -R scripts chainsaw "$copy/"
-          awk '/^#/ || NF == 0 { print; next } { $3 = "0000000000000000000000000000000000000000000000000000000000000000"; print }' \
-            chainsaw/sha256sums > "$copy/chainsaw/sha256sums"
-
-          if bash "$copy/scripts/install-chainsaw.sh" > "$copy/out.log" 2>&1; then
-            cat "$copy/out.log"
-            echo "::error::The install succeeded against a wrong hash."
-            exit 1
-          fi
-          sed 's/^::error::/expected error: /' "$copy/out.log"
-          if ! grep -q 'does not match the sha256 pinned' "$copy/out.log"; then
-            echo "::error::The install failed, but not at the checksum check."
-            exit 1
-          fi
-
-      # What a Dependabot bump looks like before someone adds the new hashes.
-      - name: A version with no pinned hash is refused
-        run: |
-          copy="$RUNNER_TEMP/unpinned"
-          mkdir -p "$copy"
-          cp -R scripts chainsaw "$copy/"
-          sed -i -E 's|^(FROM ghcr\.io/kyverno/chainsaw:).*|\1v0.2.14|' "$copy/chainsaw/Dockerfile"
-
-          if bash "$copy/scripts/install-chainsaw.sh" > "$copy/out.log" 2>&1; then
-            cat "$copy/out.log"
-            echo "::error::The install succeeded for a version with no pinned hash."
-            exit 1
-          fi
-          sed 's/^::error::/expected error: /' "$copy/out.log"
-          if ! grep -q 'has no pinned hash for v0.2.14' "$copy/out.log"; then
-            echo "::error::The install failed, but not at the missing-pin check."
-            exit 1
-          fi
+      # A wrong hash, and a version with no pinned hash as a Dependabot bump leaves it.
+      - name: The install refuses bad pins
+        run: bash tests/check-install-refuses.sh

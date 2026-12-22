@@ -102,7 +102,11 @@ The Test workflow runs on every pull request and on pushes to `main`. It:
 - checks how the configuration copy is built for `v1alpha1`, `v1alpha2`, no configuration and `.chainsaw.yaml`, and that an unknown `apiVersion` is refused;
 - installs chainsaw alone on X64 and ARM64, and checks that the install refuses a wrong hash and a version with no pinned hash.
 
-The diagnostics checks are scripts under `tests/`, so you can run them yourself. Each needs `jq` and/or [mikefarah/yq](https://github.com/mikefarah/yq) v4, says which is missing if one is, and runs on macOS's bash 3.2:
+The checks are scripts under `tests/`, so you can run them yourself. Each says which tool is missing if one is, and runs on macOS's bash 3.2. The install and configuration checks need no cluster; the install check downloads the chainsaw release tarball:
+
+```bash
+tests/check-install-refuses.sh
+```
 
 ```bash
 tests/check-prepare-config.sh
