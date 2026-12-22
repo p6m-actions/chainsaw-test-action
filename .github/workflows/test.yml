@@ -77,84 +77,11 @@ jobs:
           OUTCOME: ${{ steps.action.outcome }}
           OUT: ${{ steps.action.outputs.output-dir }}
         run: |
-          set -euo pipefail
-          fail() { echo "::error::$*"; exit 1; }
-
-          [[ "$OUTCOME" == failure ]] || fail "The action step ended '$OUTCOME'; the tests are meant to fail."
-          [[ -n "$OUT" && -d "$OUT" ]] || fail "The action gave no output-dir."
-          (cd "$OUT" && find . -type f | sort)
-
-          jq -e '[.tests[]? | select(.status == "failed") | .name] | sort == ["alpha", "beta", "gamma"]' \
-            "$OUT/chainsaw-report.json" || fail "The report does not show alpha, beta and gamma failed."
-
-          for t in alpha beta; do
-            mapfile -t dirs < <(find "$OUT/failures/$t" -mindepth 1 -maxdepth 1 -type d)
-            [[ ${#dirs[@]} == 1 && "${dirs[0]}" == */step-2 ]] \
-              || fail "$t: expected one failure directory, failures/$t/step-2; found: ${dirs[*]:-none}."
-            d="${dirs[0]}"
-            ns=$(sed -n 's/^namespace: //p' "$d/info.txt")
-            [[ "$ns" == chainsaw-* ]] || fail "$t: info.txt names namespace '$ns', not chainsaw's test namespace."
-
-            yq -e '.items[] | select(.kind == "Deployment")' "$d/namespace.yaml" > /dev/null \
-              || fail "$t: namespace.yaml holds no Deployment."
-            # Beyond `kubectl get all`: the ConfigMap the test is about, and a ServiceAccount.
-            yq -e '.items[] | select(.kind == "ConfigMap" and .metadata.name == "catch-proof")' "$d/namespace.yaml" > /dev/null \
-              || fail "$t: namespace.yaml holds no catch-proof ConfigMap."
-            yq -e '.items[] | select(.kind == "ServiceAccount")' "$d/namespace.yaml" > /dev/null \
-              || fail "$t: namespace.yaml holds no ServiceAccount."
-            if yq -e '.items[] | select(.kind == "Secret")' "$d/namespace.yaml" > /dev/null 2>&1; then
-              fail "$t: namespace.yaml holds a Secret."
-            fi
-
-            # failure.txt is written after the run from chainsaw-report.json.
-            grep -qxF 'step 2: fail-on-purpose (failed)' "$d/failure.txt" \
-              || fail "$t: failure.txt does not name the failed step."
-            grep -qxF 'operation 1 (assert) failed:' "$d/failure.txt" \
-              || fail "$t: failure.txt does not name the failed operation."
-            grep -qF "Invalid value: \"$t\": Expected value: \"never-true\"" "$d/failure.txt" \
-              || fail "$t: failure.txt does not hold the assert's error."
-            yq -e ".items[] | select(.metadata.name == \"catch-proof\" and .metadata.namespace == \"$ns\") | .data.test == \"$t\"" \
-              "$d/resources/configmaps.yaml" > /dev/null \
-              || fail "$t: the configmaps dump does not hold the test's ConfigMap."
-            grep -q "^$ns\$" "$OUT/caller-catch-ran.txt" || fail "$t: the caller's own catch did not run."
-          done
-
-          # alpha's Secret existed for its whole failed step; namespace.yaml must still leave it out.
-          if grep -qF 'catch-proof-secret' "$OUT"/failures/alpha/step-2/namespace.yaml; then
-            fail "alpha: the Secret's name is in namespace.yaml."
+          if [[ "$OUTCOME" != failure ]]; then
+            echo "::error::The action step ended '$OUTCOME'; the tests are meant to fail."
+            exit 1
           fi
-          # Plain and base64, as a Secret's data holds it.
-          if grep -rqF -e 'not-a-real-credential' -e 'bm90LWEtcmVhbC1jcmVkZW50aWFs' "$OUT"; then
-            fail "alpha: the Secret's value is in the artifact."
-          fi
-
-          grep -qx 'catch-proof alpha' "$OUT"/failures/alpha/step-2/pod-logs/logger-*_logger.log \
-            || fail "alpha: the pod log does not hold the marker."
-          grep -qx 'catch-proof beta' "$OUT"/failures/beta/step-2/pod-logs/crasher-*_crasher.previous.log \
-            || fail "beta: the previous pod log does not hold the marker."
-          grep -qx 'restarted' "$OUT"/failures/beta/step-2/pod-logs/crasher-*_crasher.log \
-            || fail "beta: the current pod log is not from the restarted container."
-
-          # gamma fails in a script; the report keeps only its exit status.
-          log="$OUT/chainsaw-output.log"
-          [[ -f "$log" ]] || fail "chainsaw-output.log is missing."
-          grep -qE '^[[:space:]]*gamma-stderr-42$' "$log" || fail "gamma: the script's stderr is not in chainsaw-output.log."
-          if grep -q $'\x1b' "$log"; then fail "chainsaw-output.log holds colour codes."; fi
-          [[ -d "$OUT/failures/gamma/step-1" ]] || fail "gamma: no failures/gamma/step-1."
-          grep -qxF 'its output: see chainsaw-output.log, searching for "gamma"' "$OUT/failures/gamma/step-1/failure.txt" \
-            || fail "gamma: failure.txt does not point to chainsaw-output.log."
-
-          # After chainsaw exits its cleanup has run, so the ConfigMaps are gone: only the
-          # catch could have kept them.
-          [[ -f "$OUT/cluster/resources/configmaps.yaml" ]] || fail "The after-run configmaps dump is missing."
-          if yq -e '.items[] | select(.metadata.name == "catch-proof")' "$OUT/cluster/resources/configmaps.yaml" > /dev/null 2>&1; then
-            fail "The after-run dump still holds catch-proof, so this run does not show cleanup happened."
-          fi
-
-          if find "$OUT" -iname '*kubeconfig*' | grep -q . || grep -rlq 'client-key-data' "$OUT"; then
-            fail "A kubeconfig is in the output dir."
-          fi
-          echo "Each failure's namespace resources, pod logs and resource dumps were collected before cleanup."
+          bash tests/check-catch-artifact.sh "$OUT"
 
   # How the action builds its chainsaw configuration, without a cluster.
   config:
@@ -166,45 +93,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Lint the diagnostics scripts
-        run: shellcheck scripts/collect-diagnostics.sh scripts/prepare-chainsaw-config.sh
+      - name: Lint the diagnostics scripts and their checks
+        run: shellcheck scripts/collect-diagnostics.sh scripts/prepare-chainsaw-config.sh tests/*.sh
 
-      - name: Keep the caller's catch and append the action's
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/config.yaml"
-          check() { yq -e "$1" "$out" > /dev/null || { cat "$out"; echo "::error::$2"; exit 1; }; }
-
-          CHAINSAW_CONFIG=tests/configs/v1alpha1-caller-catch.yaml bash scripts/prepare-chainsaw-config.sh "$out"
-          check '.spec.catch | length == 2' "v1alpha1: expected the caller's catch and the action's under spec.catch."
-          check '.spec.catch[0].script.content | test("caller-catch-ran")' "v1alpha1: the caller's catch is not first."
-          check '.spec.catch[1].script.content | test("collect-diagnostics[.]sh catch$")' "v1alpha1: the action's catch is not last."
-
-          CHAINSAW_CONFIG=tests/configs/v1alpha2-caller-catch.yaml bash scripts/prepare-chainsaw-config.sh "$out"
-          check '.spec.error.catch | length == 2' "v1alpha2: expected the caller's catch and the action's under spec.error.catch."
-          check '.spec.error.catch[0].script.content | test("caller-catch-ran")' "v1alpha2: the caller's catch is not first."
-          check 'has("spec") and (.spec | has("catch") | not)' "v1alpha2: spec.catch was set, which v1alpha2 ignores."
-
-          CHAINSAW_CONFIG= bash scripts/prepare-chainsaw-config.sh "$out"
-          check '.apiVersion == "chainsaw.kyverno.io/v1alpha1" and (.spec.catch | length == 1)' "No config: expected an empty v1alpha1 Configuration plus the action's catch."
-
-          # chainsaw loads .chainsaw.yaml from the working directory when given no --config.
-          dir="$RUNNER_TEMP/default-file"
-          mkdir -p "$dir"
-          cp tests/configs/v1alpha2-caller-catch.yaml "$dir/.chainsaw.yaml"
-          (cd "$dir" && CHAINSAW_CONFIG= bash "$GITHUB_WORKSPACE/scripts/prepare-chainsaw-config.sh" "$out")
-          check '.spec.error.catch | length == 2' "No config with .chainsaw.yaml present: expected .chainsaw.yaml as the base."
-
-      - name: Refuse an apiVersion the action does not know
-        run: |
-          out="$RUNNER_TEMP/unknown.log"
-          if CHAINSAW_CONFIG=tests/configs/unknown-version.yaml bash scripts/prepare-chainsaw-config.sh "$RUNNER_TEMP/unknown.yaml" > "$out" 2>&1; then
-            cat "$out"
-            echo "::error::The action accepted an unknown apiVersion."
-            exit 1
-          fi
-          sed 's/^::error::/expected error: /' "$out"
-          grep -q "has apiVersion 'chainsaw.kyverno.io/v1beta1'" "$out" || { echo "::error::It failed, but not at the apiVersion check."; exit 1; }
+      - name: Check how the chainsaw configuration is built
+        run: bash tests/check-prepare-config.sh
 
   # The install alone on both platforms the pins cover.
   install:

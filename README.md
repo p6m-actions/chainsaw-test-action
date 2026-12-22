@@ -101,3 +101,17 @@ The Test workflow runs on every pull request and on pushes to `main`. It:
 - runs it against `tests/catch`, three tests that fail on purpose (one of them in a script), with a `v1alpha2` configuration that has a catch of its own, and checks that each failure kept its namespace's resources (Secrets left out), its pods' logs (previous logs too), the `diagnostic-resources` dump from before cleanup, and a `failure.txt` naming the failed step and its error, and that the failing script's stderr is in `chainsaw-output.log`;
 - checks how the configuration copy is built for `v1alpha1`, `v1alpha2`, no configuration and `.chainsaw.yaml`, and that an unknown `apiVersion` is refused;
 - installs chainsaw alone on X64 and ARM64, and checks that the install refuses a wrong hash and a version with no pinned hash.
+
+The diagnostics checks are scripts under `tests/`, so you can run them yourself. Each needs `jq` and/or [mikefarah/yq](https://github.com/mikefarah/yq) v4, says which is missing if one is, and runs on macOS's bash 3.2:
+
+```bash
+tests/check-prepare-config.sh
+```
+
+```bash
+gh run download <run id> -R p6m-actions/chainsaw-test-action -n chainsaw-catch-self-test-1 -D /tmp/catch-artifact
+```
+
+```bash
+tests/check-catch-artifact.sh /tmp/catch-artifact
+```
