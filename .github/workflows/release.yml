@@ -21,10 +21,16 @@ jobs:
       contents: write
 
     steps:
+      # persist-credentials: false is required, not hardening. repository-release sets
+      # its own Authorization header in .git/config before it pushes. checkout v6 and
+      # later keep their token in a separate file included through includeIf, which
+      # repository-release does not remove, so git would send two Authorization
+      # headers and GitHub rejects the push with HTTP 400 "Duplicate header".
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # Fetch all history and tags
+          persist-credentials: false
 
       - name: Run GitHub Repository Release Action
         uses: p6m-actions/repository-release@v1
